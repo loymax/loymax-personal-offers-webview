@@ -49,6 +49,7 @@ class LoymaxOffersCarousel extends StatelessWidget {
     this.controller,
     this.onPhaseChange,
     this.hideTitle = true,
+    this.waitForContent = false,
   }) : assert(
          resizeAnimationDuration == null ||
              resizeAnimationDuration >= Duration.zero,
@@ -96,6 +97,14 @@ class LoymaxOffersCarousel extends StatelessWidget {
   /// usually framed by the host app's own section header.
   final bool hideTitle;
 
+  /// Wait for cards to render before reporting [LoymaxOffersPhase.ready].
+  ///
+  /// Enable for pages with the Loymax carousel markup or pages that send
+  /// `content_ready` through the bridge. Pair with a collapsed [loadingBuilder]
+  /// and [emptyBuilder] to keep a carousel without offers off the screen.
+  /// Defaults to reporting readiness when the document finishes loading.
+  final bool waitForContent;
+
   @override
   Widget build(BuildContext context) {
     final Widget webView = LoymaxOffersWebView(
@@ -116,6 +125,7 @@ class LoymaxOffersCarousel extends StatelessWidget {
       onPhaseChange: onPhaseChange,
       readyHeight: height,
       controller: controller,
+      waitForContent: waitForContent,
     );
 
     Widget result = webView;

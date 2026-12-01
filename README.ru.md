@@ -146,6 +146,19 @@ const LoymaxOffersConfig kLoymaxConfig = LoymaxOffersConfig(
 Все варианты builder'ов вживую — в
 [`example/lib/demo_gallery.dart`](example/lib/demo_gallery.dart).
 
+### Ожидание карточек
+
+Установите `waitForContent: true` у `LoymaxOffersCarousel`, чтобы фаза
+`ready` наступала после отрисовки предложений.
+`loadingBuilder: (_) => const SizedBox.shrink()` и
+`emptyBuilder: (_) => const SizedBox.shrink()` оставляют пустую карусель
+свёрнутой во время обновления.
+
+Включайте опцию для страниц с разметкой карусели Loymax или страниц,
+которые отправляют `{"event":"content_ready","source":"carousel"}`
+через JS-мост после отрисовки карточек. Пустая страница может отправить
+`no_content`. По умолчанию фаза `ready` наступает после загрузки HTML.
+
 ## События
 
 WebView шлёт JSON-сообщения через JS-канал `LoymaxBridge`.

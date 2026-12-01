@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Added `LoymaxOffersCarousel.waitForContent`. When enabled, the carousel
+  waits for rendered cards or an explicit `content_ready` bridge event
+  after each load. Pair it with collapsed loading and empty builders to
+  keep an empty carousel hidden during refresh.
+
 ## 1.1.1
 
 - Fixed: calling `reload()` while the WebView was still in the `loading`

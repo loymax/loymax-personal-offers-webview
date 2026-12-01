@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'loymax_offer_event.dart';
@@ -94,11 +96,13 @@ class LoymaxOffersWebView extends StatefulWidget {
     this.controller,
     this.pullToRefreshEnabled = false,
     this.pullToRefreshIndicatorBuilder,
+    this.waitForContent = false,
   });
 
   final String url;
   final ValueChanged<LoymaxOfferEvent> onEvent;
   final LoymaxOffersConfig config;
+  final bool waitForContent;
 
   /// Called on every [LoymaxOffersPhase] change. Useful for analytics or
   /// external layout control (for example, collapsing the carousel on the
@@ -152,7 +156,8 @@ class LoymaxOffersWebView extends StatefulWidget {
 ///
 /// - [loading] — the page has not rendered yet (including retries after an
 ///   error);
-/// - [ready] — `onPageFinished` fired and the content is visible;
+/// - [ready] — the document finished loading, or cards rendered if the
+///   carousel opted into content readiness;
 /// - [error] — fatal main-frame load failure or 4xx/5xx HTTP response;
 /// - [empty] — the page reported a `no_content` event (loaded successfully
 ///   but has no offers to show). Resets back to [loading] on `reload()`.
@@ -161,6 +166,10 @@ enum LoymaxOffersPhase { loading, ready, error, empty }
 class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
   late final WebViewController _controller;
   LoymaxOffersPhase _phase = LoymaxOffersPhase.loading;
+  late bool _waitForContent = widget.waitForContent;
+  int _navigation = 0;
+
+  static const String _renderStateEvent = '_loymax_carousel_render_state';
 
   /// Whether a fatal error has already happened in the current load cycle.
   /// Needed so that an `onPageFinished` arriving afterwards does not flip
@@ -227,8 +236,18 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
           if (event == null) {
             return;
           }
+          if (event is LoymaxOtherEvent && event.name == _renderStateEvent) {
+            _onRenderState(event.payload);
+            return;
+          }
           if (event is LoymaxNoContent) {
+            if (_waitForContent && (_awaitingPageStart || _hadFatalError)) {
+              return;
+            }
             _setPhase(LoymaxOffersPhase.empty);
+          } else if (event is LoymaxOtherEvent &&
+              event.name == 'content_ready') {
+            _finishContentLoad(LoymaxOffersPhase.ready);
           }
           widget.onEvent(event);
         },
@@ -242,6 +261,8 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (String _) {
+            _navigation++;
+            _waitForContent = widget.waitForContent;
             _hadFatalError = false;
             _awaitingPageStart = false;
             // Early injection — the document is not rendered yet but the JS
@@ -263,7 +284,11 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
             if (_hadFatalError) {
               return;
             }
-            _setPhase(LoymaxOffersPhase.ready);
+            if (!_waitForContent) {
+              _setPhase(LoymaxOffersPhase.ready);
+            } else if (_isWaitingForContent) {
+              unawaited(_watchCarouselContent(controller));
+            }
           },
           onWebResourceError: (WebResourceError error) {
             if (error.isForMainFrame == false) {
@@ -304,6 +329,80 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
     _disableNativeScrollbars(controller);
 
     return controller;
+  }
+
+  bool get _isWaitingForContent =>
+      mounted &&
+      _waitForContent &&
+      !_awaitingPageStart &&
+      _phase == LoymaxOffersPhase.loading;
+
+  void _finishContentLoad(LoymaxOffersPhase phase) {
+    if (_isWaitingForContent) {
+      _setPhase(phase);
+    }
+  }
+
+  void _onRenderState(Map<String, dynamic> payload) {
+    if (payload['navigation'] != _navigation) {
+      return;
+    }
+    final LoymaxOffersPhase? phase = switch (payload['phase']) {
+      'ready' => LoymaxOffersPhase.ready,
+      'empty' => LoymaxOffersPhase.empty,
+      'error' => LoymaxOffersPhase.error,
+      _ => null,
+    };
+    if (phase != null) {
+      _finishContentLoad(phase);
+    }
+  }
+
+  Future<void> _watchCarouselContent(WebViewController controller) async {
+    final int navigation = _navigation;
+    // The existing Loymax CDN page does not send content_ready. Watch its
+    // rendered cards and terminal states until the page can supply the event.
+    try {
+      await controller.runJavaScript('''
+        (() => {
+          const report = () => {
+            const grid = document.querySelector('.coupon-grid');
+            if (!grid) return;
+            let phase;
+            if (grid.querySelector('.card[data-id]:not(.card--skeleton)')) {
+              phase = 'ready';
+            } else if (grid.querySelector('.state-empty')) {
+              phase = 'empty';
+            } else if (grid.querySelector('.state-error')) {
+              phase = 'error';
+            } else {
+              return;
+            }
+            observer.disconnect();
+            window[${jsonEncode(widget.config.jsBridgeName)}].postMessage(
+              JSON.stringify({
+                event: '$_renderStateEvent',
+                source: 'carousel',
+                navigation: $navigation,
+                phase,
+              }),
+            );
+          };
+          const observer = new MutationObserver(report);
+          observer.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class', 'data-id'],
+          });
+          report();
+        })();
+      ''');
+    } on PlatformException {
+      if (_navigation == navigation) {
+        _finishContentLoad(LoymaxOffersPhase.error);
+      }
+    }
   }
 
   Future<void> _disableNativeScrollbars(WebViewController controller) async {

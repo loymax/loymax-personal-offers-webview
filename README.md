@@ -145,6 +145,19 @@ to disable the wrapper.
 See [`example/lib/demo_gallery.dart`](example/lib/demo_gallery.dart) for a
 walkthrough of every builder combination.
 
+### Wait for offer cards
+
+Set `waitForContent: true` on `LoymaxOffersCarousel` to delay `ready`
+until offers render. Combine it with
+`loadingBuilder: (_) => const SizedBox.shrink()` and
+`emptyBuilder: (_) => const SizedBox.shrink()` to keep an empty carousel
+collapsed while it refreshes.
+
+Enable this option for the Loymax carousel markup or a page that sends
+`{"event":"content_ready","source":"carousel"}` through the bridge after
+rendering cards. Empty pages can send `no_content` as before. By default,
+the carousel reports `ready` when the HTML document finishes loading.
+
 ## Events
 
 The WebView posts JSON messages through the `LoymaxBridge` JS channel.
