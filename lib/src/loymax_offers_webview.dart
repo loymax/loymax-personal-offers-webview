@@ -358,7 +358,10 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
             // the new one has not started yet. Suppress, otherwise the phase
             // briefly flips to `error` and the WebView is torn out of the
             // tree until `onPageStarted` of the new load arrives.
-            if (!_acceptLoadError(error.url)) {
+            final bool processTerminated =
+                error.errorType ==
+                WebResourceErrorType.webContentProcessTerminated;
+            if (!_acceptLoadError(error.url) && !processTerminated) {
               return;
             }
             debugPrint(
@@ -371,11 +374,15 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
             if (status == null || status < 400) {
               return;
             }
-            final Uri? request = error.request?.uri;
+            final Uri? request = error.request?.uri ?? error.response?.uri;
             if (!_observeCarousel && !_isMainFrameRequest(request)) {
               return;
             }
-            if (!_acceptLoadError(request?.toString())) {
+            // WebKit's navigation response callback omits the request URL.
+            // Its HTTP failure still belongs to the started navigation.
+            if (request == null
+                ? _awaitingPageStart
+                : !_acceptLoadError(request.toString())) {
               return;
             }
             debugPrint('Loymax WebView HTTP error: $status');
@@ -587,6 +594,10 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
 
     return Stack(
       alignment: Alignment.topCenter,
+      fit:
+          placeholder == null && !widget.pullToRefreshEnabled
+              ? StackFit.passthrough
+              : StackFit.loose,
       children: <Widget>[
         Visibility(
           visible: placeholder == null,

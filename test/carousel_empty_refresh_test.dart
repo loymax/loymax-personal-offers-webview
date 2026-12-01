@@ -279,6 +279,68 @@ void main() {
     expect(find.byType(_NativeView), findsOneWidget);
   });
 
+  testWidgets('handles a WebKit HTTP failure without a request URL', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_carousel(controller));
+    final webView = platform.webView;
+    webView.failHttp(null);
+    await tester.pump();
+    expect(controller.phase, LoymaxOffersPhase.loading);
+
+    webView.startPage();
+    webView.failHttp(null);
+    webView.finishPage();
+    await tester.pump();
+    expect(controller.phase, LoymaxOffersPhase.error);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.byType(_NativeView), findsNothing);
+  });
+
+  testWidgets('offers a retry if WebKit terminates its web content process', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_carousel(controller));
+    final webView = platform.webView;
+    webView.startPage();
+    webView.finishPage();
+    await tester.pump();
+    expect(controller.phase, LoymaxOffersPhase.ready);
+
+    webView.terminateWebProcess();
+    await tester.pump();
+    expect(controller.phase, LoymaxOffersPhase.error);
+    expect(find.text('Retry'), findsOneWidget);
+  });
+
+  testWidgets('preserves tight parent constraints for a ready carousel', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox(
+            width: 320,
+            height: 400,
+            child: LoymaxOffersCarousel(
+              config: _config,
+              partner: 'example',
+              personUid: 'test',
+              controller: controller,
+              onEvent: (_) {},
+              resizeAnimationDuration: null,
+            ),
+          ),
+        ),
+      ),
+    );
+    final webView = platform.webView;
+    webView.startPage();
+    webView.finishPage();
+    await tester.pump();
+    expect(tester.getSize(find.byType(_NativeView)), const Size(320, 400));
+  });
+
   testWidgets('leaves the WebView visible for empty without a host builder', (
     tester,
   ) async {
@@ -474,10 +536,21 @@ class _TestWebViewController extends PlatformWebViewController {
     );
   }
 
-  void failHttp(Uri uri) {
+  void terminateWebProcess() {
+    _delegate.failed(
+      const WebResourceError(
+        errorCode: 2,
+        description: 'Web content process terminated',
+        errorType: WebResourceErrorType.webContentProcessTerminated,
+        isForMainFrame: true,
+      ),
+    );
+  }
+
+  void failHttp(Uri? uri) {
     _delegate.httpFailed(
       HttpResponseError(
-        request: WebResourceRequest(uri: uri),
+        request: uri == null ? null : WebResourceRequest(uri: uri),
         response: WebResourceResponse(uri: uri, statusCode: 503),
       ),
     );
