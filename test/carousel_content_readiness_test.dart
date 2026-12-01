@@ -24,10 +24,12 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('reload waits for the current page and reuses the native view', (
+  testWidgets('reload waits for the current page and reuses the controller', (
     tester,
   ) async {
-    await tester.pumpWidget(_carousel(controller, waitForContent: true));
+    await tester.pumpWidget(
+      _carousel(controller, waitForContent: true, hideEmpty: true),
+    );
     final webView = platform.webView;
 
     webView.startPage();
@@ -45,6 +47,10 @@ void main() {
     webView.reportRender(firstNavigation, 'ready');
     expect(controller.phase, LoymaxOffersPhase.loading);
     webView.startPage();
+    webView.postEvent('no_content');
+    expect(controller.phase, LoymaxOffersPhase.loading);
+    webView.postEvent('content_ready');
+    expect(controller.phase, LoymaxOffersPhase.loading);
     webView.finishPage();
     final secondNavigation = webView.observedNavigation;
 
@@ -59,7 +65,7 @@ void main() {
     expect(webView.requestCount, 2);
   });
 
-  testWidgets('page content events settle a load before document completion', (
+  testWidgets('shows the web empty screen and still delivers no_content', (
     tester,
   ) async {
     final events = <LoymaxOfferEvent>[];
@@ -70,19 +76,93 @@ void main() {
 
     webView.startPage();
     webView.postEvent('no_content');
+    expect(controller.phase, LoymaxOffersPhase.loading);
+    expect(events.single, isA<LoymaxNoContent>());
+
     webView.finishPage();
+    webView.reportRender(webView.observedNavigation, 'empty', hasGrid: false);
     await tester.pump();
     expect(controller.phase, LoymaxOffersPhase.empty);
-    expect(webView.observerScript, isNull);
-    expect(events.single, isA<LoymaxNoContent>());
+    expect(find.byType(_NativeView), findsOneWidget);
+  });
+
+  testWidgets('shows the web error screen when no replacement is supplied', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_carousel(controller, waitForContent: true));
+    final webView = platform.webView;
+    webView.startPage();
+    webView.finishPage();
+    webView.reportRender(webView.observedNavigation, 'error');
+    await tester.pump();
+
+    expect(controller.phase, LoymaxOffersPhase.ready);
+    expect(find.byType(_NativeView), findsOneWidget);
+    expect(find.text('Failed to load personal offers'), findsNothing);
+  });
+
+  testWidgets('uses the supplied error builder for a web-rendered error', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _carousel(
+        controller,
+        waitForContent: true,
+        errorBuilder: (_, _) => const Text('Host error'),
+      ),
+    );
+    final webView = platform.webView;
+    webView.startPage();
+    webView.finishPage();
+    webView.reportRender(webView.observedNavigation, 'error', hasGrid: false);
+    await tester.pump();
+
+    expect(controller.phase, LoymaxOffersPhase.error);
+    expect(find.text('Host error'), findsOneWidget);
+    expect(find.byType(_NativeView), findsNothing);
+  });
+
+  testWidgets('missing terminal state in the offers grid can be retried', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_carousel(controller, waitForContent: true));
+    final webView = platform.webView;
+    webView.startPage();
+    webView.finishPage();
+    webView.reportRender(webView.observedNavigation, null);
+    await tester.pump(const Duration(seconds: 9));
+    expect(controller.phase, LoymaxOffersPhase.loading);
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(controller.phase, LoymaxOffersPhase.error);
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(controller.phase, LoymaxOffersPhase.loading);
+    expect(webView.requestCount, 2);
+  });
+
+  testWidgets('reveals an unknown layout after the new load finishes waiting', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_carousel(controller, waitForContent: true));
+    final webView = platform.webView;
+    webView.startPage();
+    webView.finishPage();
+    final firstNavigation = webView.observedNavigation;
+    webView.reportRender(firstNavigation, null);
+    await tester.pump(const Duration(seconds: 9));
 
     controller.reload();
     webView.startPage();
-    webView.postEvent('content_ready');
     webView.finishPage();
-    await tester.pump();
+    webView.reportRender(webView.observedNavigation, null, hasGrid: false);
+    webView.reportRender(firstNavigation, null);
+    await tester.pump(const Duration(seconds: 2));
+    expect(controller.phase, LoymaxOffersPhase.loading);
+
+    await tester.pump(const Duration(seconds: 8));
     expect(controller.phase, LoymaxOffersPhase.ready);
-    expect(events.last, isA<LoymaxOtherEvent>());
+    expect(find.byType(_NativeView), findsOneWidget);
   });
 
   testWidgets('main-frame errors and retries keep their existing behavior', (
@@ -166,6 +246,8 @@ void main() {
 Widget _carousel(
   LoymaxOffersController controller, {
   bool waitForContent = false,
+  bool hideEmpty = false,
+  LoymaxErrorBuilder? errorBuilder,
   ValueChanged<LoymaxOfferEvent>? onEvent,
 }) {
   return MaterialApp(
@@ -178,7 +260,8 @@ Widget _carousel(
         waitForContent: waitForContent,
         resizeAnimationDuration: null,
         loadingBuilder: (_) => const SizedBox.shrink(),
-        emptyBuilder: (_) => const SizedBox.shrink(),
+        emptyBuilder: hideEmpty ? (_) => const SizedBox.shrink() : null,
+        errorBuilder: errorBuilder,
         onEvent: onEvent ?? (_) {},
       ),
     ),
@@ -229,16 +312,17 @@ class _TestWebViewController extends PlatformWebViewController {
     _post({'event': event, 'source': 'carousel'});
   }
 
-  void reportRender(int navigation, String phase) {
+  void reportRender(int navigation, String? phase, {bool hasGrid = true}) {
     _post({
       'event': '_loymax_carousel_render_state',
       'source': 'carousel',
       'navigation': navigation,
+      'hasGrid': hasGrid,
       'phase': phase,
     });
   }
 
-  void _post(Map<String, Object> event) {
+  void _post(Map<String, Object?> event) {
     _channels[_config.jsBridgeName]!.onMessageReceived(
       JavaScriptMessage(message: jsonEncode(event)),
     );

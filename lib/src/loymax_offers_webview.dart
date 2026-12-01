@@ -20,8 +20,8 @@ typedef LoymaxErrorBuilder =
 
 /// Builder for the "no offers available" state.
 ///
-/// Invoked when the WebView reports a `no_content` event. If omitted, the
-/// WebView is left visible (Loymax's own empty UI is shown).
+/// Invoked when the WebView enters the empty phase. If omitted, the WebView
+/// displays Loymax's own empty UI.
 typedef LoymaxEmptyBuilder = Widget Function(BuildContext context);
 
 /// Builder for the pull-to-refresh indicator. [progress] is the fraction of
@@ -126,9 +126,8 @@ class LoymaxOffersWebView extends StatefulWidget {
   final LoymaxLoadingBuilder? loadingBuilder;
   final LoymaxErrorBuilder? errorBuilder;
 
-  /// Renders when the WebView reports a `no_content` event (the page loaded
-  /// but no offers are available for this user). If `null`, the WebView is
-  /// kept visible — Loymax's own empty state is shown.
+  /// Renders when there are no offers available for the user. If `null`,
+  /// the WebView displays Loymax's own empty state.
   final LoymaxEmptyBuilder? emptyBuilder;
 
   /// External controller for imperative `reload()` and phase subscription.
@@ -156,11 +155,11 @@ class LoymaxOffersWebView extends StatefulWidget {
 ///
 /// - [loading] — the page has not rendered yet (including retries after an
 ///   error);
-/// - [ready] — the document finished loading, or cards rendered if the
-///   carousel opted into content readiness;
-/// - [error] — fatal main-frame load failure or 4xx/5xx HTTP response;
-/// - [empty] — the page reported a `no_content` event (loaded successfully
-///   but has no offers to show). Resets back to [loading] on `reload()`.
+/// - [ready] — the WebView can display the loaded document;
+/// - [error] — an error builder or the default retry UI is shown;
+/// - [empty] — there are no offers to show. The regular view uses the
+///   `no_content` event and content-aware carousels observe the document.
+///   Resets back to [loading] on `reload()`.
 enum LoymaxOffersPhase { loading, ready, error, empty }
 
 class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
@@ -168,8 +167,11 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
   LoymaxOffersPhase _phase = LoymaxOffersPhase.loading;
   late bool _waitForContent = widget.waitForContent;
   int _navigation = 0;
+  bool _contentHasGrid = false;
+  Timer? _contentWait;
 
   static const String _renderStateEvent = '_loymax_carousel_render_state';
+  static const Duration _contentWaitLimit = Duration(seconds: 10);
 
   /// Whether a fatal error has already happened in the current load cycle.
   /// Needed so that an `onPageFinished` arriving afterwards does not flip
@@ -208,6 +210,7 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
 
   @override
   void dispose() {
+    _stopContentWait();
     widget.controller?.detach();
     super.dispose();
   }
@@ -215,6 +218,7 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
   /// Invoked externally (via [LoymaxOffersController.reload]) or internally
   /// (`_reload` from errorBuilder).
   void _reload() {
+    _stopContentWait();
     _hadFatalError = false;
     _awaitingPageStart = true;
     _setPhase(LoymaxOffersPhase.loading);
@@ -240,14 +244,10 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
             _onRenderState(event.payload);
             return;
           }
-          if (event is LoymaxNoContent) {
-            if (_waitForContent && (_awaitingPageStart || _hadFatalError)) {
-              return;
-            }
+          // Raw page messages have no navigation identity. With content
+          // waiting enabled, only the current document's probe sets the phase.
+          if (event is LoymaxNoContent && !_waitForContent) {
             _setPhase(LoymaxOffersPhase.empty);
-          } else if (event is LoymaxOtherEvent &&
-              event.name == 'content_ready') {
-            _finishContentLoad(LoymaxOffersPhase.ready);
           }
           widget.onEvent(event);
         },
@@ -261,6 +261,7 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (String _) {
+            _stopContentWait();
             _navigation++;
             _waitForContent = widget.waitForContent;
             _hadFatalError = false;
@@ -304,6 +305,7 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
             debugPrint(
               'Loymax WebView error: ${error.errorCode} ${error.description}',
             );
+            _stopContentWait();
             _hadFatalError = true;
             _setPhase(LoymaxOffersPhase.error);
           },
@@ -319,6 +321,7 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
               return;
             }
             debugPrint('Loymax WebView HTTP error: $status');
+            _stopContentWait();
             _hadFatalError = true;
             _setPhase(LoymaxOffersPhase.error);
           },
@@ -337,20 +340,32 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
       !_awaitingPageStart &&
       _phase == LoymaxOffersPhase.loading;
 
+  void _stopContentWait() {
+    _contentWait?.cancel();
+    _contentWait = null;
+  }
+
   void _finishContentLoad(LoymaxOffersPhase phase) {
     if (_isWaitingForContent) {
+      _stopContentWait();
       _setPhase(phase);
     }
   }
 
   void _onRenderState(Map<String, dynamic> payload) {
-    if (payload['navigation'] != _navigation) {
+    if (!_isWaitingForContent || payload['navigation'] != _navigation) {
       return;
     }
+    _contentHasGrid = payload['hasGrid'] == true;
     final LoymaxOffersPhase? phase = switch (payload['phase']) {
       'ready' => LoymaxOffersPhase.ready,
       'empty' => LoymaxOffersPhase.empty,
-      'error' => LoymaxOffersPhase.error,
+      // The document loaded and rendered its own error UI. Preserve it unless
+      // the host supplies a replacement. Main-frame failures still use error.
+      'error' =>
+        widget.errorBuilder == null
+            ? LoymaxOffersPhase.ready
+            : LoymaxOffersPhase.error,
       _ => null,
     };
     if (phase != null) {
@@ -359,48 +374,70 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
   }
 
   Future<void> _watchCarouselContent(WebViewController controller) async {
+    if (_contentWait != null) {
+      return;
+    }
     final int navigation = _navigation;
-    // The existing Loymax CDN page does not send content_ready. Watch its
-    // rendered cards and terminal states until the page can supply the event.
+    _contentHasGrid = false;
+    _contentWait = Timer(_contentWaitLimit, () {
+      // A stalled Loymax grid can be retried. For unrecognized layouts, let
+      // the successfully loaded document display its own content.
+      _finishContentLoad(
+        _contentHasGrid ? LoymaxOffersPhase.error : LoymaxOffersPhase.ready,
+      );
+    });
     try {
       await controller.runJavaScript('''
         (() => {
+          const root = document.documentElement;
+          let lastGridPresence;
+
+          const readPhase = (grid) => {
+            const declared = root.getAttribute('data-loymax-offers-state');
+            if (['ready', 'empty', 'error'].includes(declared)) return declared;
+            if (document.querySelector('.state-error:not([hidden])')) return 'error';
+            if (document.querySelector('.state-empty:not([hidden])')) return 'empty';
+            if (grid?.querySelector('.card[data-id]:not(.card--skeleton)')) return 'ready';
+            return null;
+          };
+
           const report = () => {
             const grid = document.querySelector('.coupon-grid');
-            if (!grid) return;
-            let phase;
-            if (grid.querySelector('.card[data-id]:not(.card--skeleton)')) {
-              phase = 'ready';
-            } else if (grid.querySelector('.state-empty')) {
-              phase = 'empty';
-            } else if (grid.querySelector('.state-error')) {
-              phase = 'error';
-            } else {
-              return;
+            const hasGrid = Boolean(grid);
+            const phase = readPhase(grid);
+            if (phase === null && hasGrid === lastGridPresence) return;
+            lastGridPresence = hasGrid;
+            if (phase !== null) {
+              clearTimeout(deadline);
+              observer.disconnect();
             }
-            observer.disconnect();
             window[${jsonEncode(widget.config.jsBridgeName)}].postMessage(
               JSON.stringify({
                 event: '$_renderStateEvent',
                 source: 'carousel',
                 navigation: $navigation,
+                hasGrid,
                 phase,
               }),
             );
           };
           const observer = new MutationObserver(report);
-          observer.observe(document.documentElement, {
+          const deadline = setTimeout(
+            () => observer.disconnect(),
+            ${_contentWaitLimit.inMilliseconds},
+          );
+          observer.observe(root, {
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ['class', 'data-id'],
+            attributeFilter: ['class', 'data-id', 'data-loymax-offers-state', 'hidden'],
           });
           report();
         })();
       ''');
     } on PlatformException {
       if (_navigation == navigation) {
-        _finishContentLoad(LoymaxOffersPhase.error);
+        _finishContentLoad(LoymaxOffersPhase.ready);
       }
     }
   }

@@ -3,9 +3,10 @@
 ## 1.2.0
 
 - Added `LoymaxOffersCarousel.waitForContent`. When enabled, the carousel
-  waits for rendered cards or an explicit `content_ready` bridge event
-  after each load. Pair it with collapsed loading and empty builders to
-  keep an empty carousel hidden during refresh.
+  waits for the current document to render cards, an empty state or an
+  error. A loaded page can display its own empty and error screens when
+  the corresponding builders are omitted. Pair the option with collapsed
+  loading and empty builders to keep an empty carousel hidden on refresh.
 
 ## 1.1.1
 

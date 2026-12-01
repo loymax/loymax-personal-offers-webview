@@ -133,10 +133,9 @@ Both `LoymaxOffersCarousel` and `LoymaxOffersView` accept:
   return `SizedBox.shrink()` to hide the block until the WebView is ready.
 - `errorBuilder: (context, retry) => Widget` — error view; call `retry()` to
   reload.
-- `emptyBuilder: (context) => Widget` — shown when the page reports
-  `no_content` (loaded but no offers for this user). If `null`, the WebView
-  is left visible with Loymax's own empty UI; return `SizedBox.shrink()` to
-  collapse the block.
+- `emptyBuilder: (context) => Widget` — shown in the empty phase. Omit
+  it to show the page's empty UI or return `SizedBox.shrink()` to collapse
+  the block.
 
 The carousel additionally wraps the result in `AnimatedSize` so that size
 changes between phases are animated. Pass `resizeAnimationDuration: null`
@@ -153,10 +152,18 @@ until offers render. Combine it with
 `emptyBuilder: (_) => const SizedBox.shrink()` to keep an empty carousel
 collapsed while it refreshes.
 
-Enable this option for the Loymax carousel markup or a page that sends
-`{"event":"content_ready","source":"carousel"}` through the bridge after
-rendering cards. Empty pages can send `no_content` as before. By default,
-the carousel reports `ready` when the HTML document finishes loading.
+The package recognizes Loymax cards and its `.state-empty` and
+`.state-error` elements, including states outside the grid. A page with
+custom markup can set `data-loymax-offers-state` on its HTML root to
+`ready`, `empty` or `error` after rendering the corresponding state.
+The carousel observes the current document so bridge events from an
+earlier load cannot change its phase.
+
+The web page's empty and error designs remain visible when the
+corresponding builder is omitted. After ten seconds of waiting with no
+rendered state, a known grid shows the retry UI and an unrecognized layout
+shows the loaded document. With `waitForContent` off, readiness follows
+HTML loading as before.
 
 ## Events
 
@@ -168,7 +175,7 @@ The WebView posts JSON messages through the `LoymaxBridge` JS channel.
 | `LoymaxViewAllTap` | User tapped "view all" inside the carousel. |
 | `LoymaxCardTap` | User tapped a card (carousel or list). |
 | `LoymaxActivateTap` | User activated an offer. Contains `LoymaxOffer`. |
-| `LoymaxNoContent` | Page rendered with no offers available. Independently flips the widget into `LoymaxOffersPhase.empty`. |
+| `LoymaxNoContent` | Page rendered with no offers available. Content-aware carousels determine their phase from the current document. |
 | `LoymaxOtherEvent` | Forward-compat wrapper for any event name the package does not recognise. Carries the raw `name` and the full decoded `payload`. |
 
 `event.source` tells you whether the event came from the `carousel` or the

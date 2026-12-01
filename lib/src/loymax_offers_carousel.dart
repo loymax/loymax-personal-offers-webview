@@ -65,8 +65,7 @@ class LoymaxOffersCarousel extends StatelessWidget {
   final LoymaxLoadingBuilder? loadingBuilder;
   final LoymaxErrorBuilder? errorBuilder;
 
-  /// Renders when the page reports `no_content` (loaded successfully but no
-  /// offers are available for this user). If `null`, the WebView is kept
+  /// Renders when no offers are available for the user. If `null`, the WebView is kept
   /// visible — Loymax's own empty state is shown. Return `SizedBox.shrink()`
   /// to collapse the carousel completely; combined with [resizeAnimationDuration]
   /// the transition is animated for free.
@@ -99,10 +98,11 @@ class LoymaxOffersCarousel extends StatelessWidget {
 
   /// Wait for cards to render before reporting [LoymaxOffersPhase.ready].
   ///
-  /// Enable for pages with the Loymax carousel markup or pages that send
-  /// `content_ready` through the bridge. Pair with a collapsed [loadingBuilder]
-  /// and [emptyBuilder] to keep a carousel without offers off the screen.
-  /// Defaults to reporting readiness when the document finishes loading.
+  /// The package observes the Loymax carousel markup or the
+  /// `data-loymax-offers-state` attribute on the document's root element.
+  /// Pair with collapsed [loadingBuilder] and [emptyBuilder] placeholders to
+  /// keep a carousel without offers off the screen. The default reports
+  /// readiness as soon as the document finishes loading.
   final bool waitForContent;
 
   @override

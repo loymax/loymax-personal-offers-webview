@@ -94,10 +94,9 @@ class LoymaxActivateTap extends LoymaxOfferEvent {
 /// The page has rendered with no offers available for the current user.
 ///
 /// Fired from both the carousel (`source: carousel`) and the full list
-/// (`source: list`). Independently of this event, the package switches its
-/// internal phase to [LoymaxOffersPhase.empty] — see `emptyBuilder` on
-/// [LoymaxOffersCarousel] / [LoymaxOffersView] for replacing or collapsing
-/// the block in this state.
+/// (`source: list`). The default loading mode enters the empty phase on
+/// this event. A content-aware carousel determines the phase from the
+/// current document's rendered state.
 class LoymaxNoContent extends LoymaxOfferEvent {
   const LoymaxNoContent({required super.source});
 }
