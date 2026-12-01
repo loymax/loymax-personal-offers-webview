@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'loymax_offer_event.dart';
@@ -94,6 +96,7 @@ class LoymaxOffersWebView extends StatefulWidget {
     this.controller,
     this.pullToRefreshEnabled = false,
     this.pullToRefreshIndicatorBuilder,
+    this.keepEmptyOnRefresh = false,
   });
 
   final String url;
@@ -130,6 +133,8 @@ class LoymaxOffersWebView extends StatefulWidget {
   /// External controller for imperative `reload()` and phase subscription.
   final LoymaxOffersController? controller;
 
+  final bool keepEmptyOnRefresh;
+
   /// If `true`, JS is injected into the WebView to catch "pull down" at the
   /// top of the page and invoke `reload()`. An indicator is drawn on top of
   /// the WebView (see [pullToRefreshIndicatorBuilder]).
@@ -152,15 +157,27 @@ class LoymaxOffersWebView extends StatefulWidget {
 ///
 /// - [loading] — the page has not rendered yet (including retries after an
 ///   error);
-/// - [ready] — `onPageFinished` fired and the content is visible;
+/// - [ready] — the loaded WebView can be displayed;
 /// - [error] — fatal main-frame load failure or 4xx/5xx HTTP response;
-/// - [empty] — the page reported a `no_content` event (loaded successfully
-///   but has no offers to show). Resets back to [loading] on `reload()`.
+/// - [empty] — the page has no offers to show. A content-aware carousel can
+///   keep this phase while reloading.
 enum LoymaxOffersPhase { loading, ready, error, empty }
 
 class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
+  static const String _carouselStateChannel = 'LoymaxCarouselState';
+  // Distinguishes documents even when the SDK reloads the same carousel URL.
+  static const String _loadParameter = '_loymax_load';
+  static const Duration _carouselLoadTimeout = Duration(seconds: 20);
+
   late final WebViewController _controller;
   LoymaxOffersPhase _phase = LoymaxOffersPhase.loading;
+  Uri? _source;
+  Uri? _request;
+  int _load = 0;
+  bool _observeCarousel = false;
+  Future<void>? _carouselChannelRegistration;
+  bool _lastResultWasEmpty = false;
+  Timer? _carouselDeadline;
 
   /// Whether a fatal error has already happened in the current load cycle.
   /// Needed so that an `onPageFinished` arriving afterwards does not flip
@@ -185,6 +202,7 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
     super.initState();
     _controller = _buildController();
     widget.controller?.attach(onReload: _reload);
+    _reload();
   }
 
   @override
@@ -199,6 +217,7 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
 
   @override
   void dispose() {
+    _carouselDeadline?.cancel();
     widget.controller?.detach();
     super.dispose();
   }
@@ -206,10 +225,61 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
   /// Invoked externally (via [LoymaxOffersController.reload]) or internally
   /// (`_reload` from errorBuilder).
   void _reload() {
+    _carouselDeadline?.cancel();
+    final Uri source = Uri.parse(widget.url);
+    if (source != _source) {
+      _lastResultWasEmpty = false;
+      _source = source;
+    }
+    _observeCarousel = widget.keepEmptyOnRefresh;
+    final bool retainEmpty =
+        _observeCarousel && _lastResultWasEmpty && widget.emptyBuilder != null;
+    final int load = ++_load;
+    final Uri request =
+        _observeCarousel
+            ? source.replace(query: '${source.query}&$_loadParameter=$load')
+            : source;
+    _request = request;
     _hadFatalError = false;
     _awaitingPageStart = true;
-    _setPhase(LoymaxOffersPhase.loading);
-    _controller.loadRequest(Uri.parse(widget.url));
+    if (_observeCarousel) {
+      _carouselDeadline = Timer(_carouselLoadTimeout, _failLoad);
+    }
+    _setPhase(
+      retainEmpty ? LoymaxOffersPhase.empty : LoymaxOffersPhase.loading,
+    );
+    if (_load == load) {
+      unawaited(_loadRequest(request, load));
+    }
+  }
+
+  Future<void> _loadRequest(Uri request, int load) async {
+    try {
+      if (_observeCarousel) {
+        // WebKit installs the bridge script at document start. Finish
+        // registering it before starting the first tracked navigation.
+        await (_carouselChannelRegistration ??= _registerCarouselChannel());
+      }
+      if (mounted && _load == load) {
+        await _controller.loadRequest(request);
+      }
+    } on PlatformException {
+      if (mounted && _load == load) {
+        _failLoad();
+      }
+    }
+  }
+
+  Future<void> _registerCarouselChannel() async {
+    try {
+      await _controller.addJavaScriptChannel(
+        _carouselStateChannel,
+        onMessageReceived: _onCarouselState,
+      );
+    } on PlatformException {
+      _carouselChannelRegistration = null;
+      rethrow;
+    }
   }
 
   WebViewController _buildController() {
@@ -227,7 +297,9 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
           if (event == null) {
             return;
           }
-          if (event is LoymaxNoContent) {
+          // Legacy bridge events do not identify their source document.
+          // In a content-aware load the observer determines the phase.
+          if (event is LoymaxNoContent && !_observeCarousel) {
             _setPhase(LoymaxOffersPhase.empty);
           }
           widget.onEvent(event);
@@ -242,7 +314,12 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (String _) {
-            _hadFatalError = false;
+            if (!_observeCarousel) {
+              _hadFatalError = false;
+              _setPhase(LoymaxOffersPhase.loading);
+            }
+            // WebKit can report the previous URL during provisional loads.
+            // Match the request once the document is available instead.
             _awaitingPageStart = false;
             // Early injection — the document is not rendered yet but the JS
             // engine already accepts evaluate. If the document is missing,
@@ -251,9 +328,11 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
             if (widget.pullToRefreshEnabled) {
               controller.runJavaScript(_pullToRefreshScript);
             }
-            _setPhase(LoymaxOffersPhase.loading);
           },
-          onPageFinished: (String _) {
+          onPageFinished: (String url) {
+            if (_observeCarousel && !_isCurrentRequest(url)) {
+              return;
+            }
             // Re-inject — if onPageStarted fired before DOM-ready,
             // document.head is definitely available now.
             controller.runJavaScript(_hideScrollbarsScript);
@@ -263,7 +342,13 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
             if (_hadFatalError) {
               return;
             }
-            _setPhase(LoymaxOffersPhase.ready);
+            if (!_observeCarousel || _phase == LoymaxOffersPhase.loading) {
+              _carouselDeadline?.cancel();
+              _setPhase(LoymaxOffersPhase.ready);
+            }
+            if (_observeCarousel) {
+              unawaited(_watchCarousel(controller, _load));
+            }
           },
           onWebResourceError: (WebResourceError error) {
             if (error.isForMainFrame == false) {
@@ -273,37 +358,130 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
             // the new one has not started yet. Suppress, otherwise the phase
             // briefly flips to `error` and the WebView is torn out of the
             // tree until `onPageStarted` of the new load arrives.
-            if (_awaitingPageStart) {
+            if (!_acceptLoadError(error.url)) {
               return;
             }
             debugPrint(
               'Loymax WebView error: ${error.errorCode} ${error.description}',
             );
-            _hadFatalError = true;
-            _setPhase(LoymaxOffersPhase.error);
+            _failLoad();
           },
           onHttpError: (HttpResponseError error) {
             final int? status = error.response?.statusCode;
             if (status == null || status < 400) {
               return;
             }
-            if (!_isMainFrameRequest(error.request?.uri)) {
+            final Uri? request = error.request?.uri;
+            if (!_observeCarousel && !_isMainFrameRequest(request)) {
               return;
             }
-            if (_awaitingPageStart) {
+            if (!_acceptLoadError(request?.toString())) {
               return;
             }
             debugPrint('Loymax WebView HTTP error: $status');
-            _hadFatalError = true;
-            _setPhase(LoymaxOffersPhase.error);
+            _failLoad();
           },
         ),
-      )
-      ..loadRequest(Uri.parse(widget.url));
+      );
 
     _disableNativeScrollbars(controller);
 
     return controller;
+  }
+
+  bool _isCurrentRequest(String url) {
+    final Uri? actual = Uri.tryParse(url);
+    final Uri? requested = _request;
+
+    return actual != null &&
+        requested != null &&
+        actual.scheme == requested.scheme &&
+        actual.host == requested.host &&
+        actual.port == requested.port &&
+        actual.queryParameters[_loadParameter] == '$_load';
+  }
+
+  bool _acceptLoadError(String? url) =>
+      _observeCarousel
+          ? url != null && _isCurrentRequest(url)
+          : !_awaitingPageStart;
+
+  void _failLoad() {
+    _carouselDeadline?.cancel();
+    _hadFatalError = true;
+    _setPhase(LoymaxOffersPhase.error);
+  }
+
+  void _onCarouselState(JavaScriptMessage message) {
+    if (!_observeCarousel || _hadFatalError || !mounted) {
+      return;
+    }
+    final Object? payload;
+    try {
+      payload = jsonDecode(message.message);
+    } on FormatException {
+      return;
+    }
+    if (payload is! Map<String, dynamic> || payload['load'] != _load) {
+      return;
+    }
+    switch (payload['phase']) {
+      case 'empty':
+        _carouselDeadline?.cancel();
+        _lastResultWasEmpty = true;
+        _setPhase(LoymaxOffersPhase.empty);
+      case 'ready':
+      case 'error':
+        // A data error is rendered by the page with its own retry control.
+        _carouselDeadline?.cancel();
+        _lastResultWasEmpty = false;
+        _setPhase(LoymaxOffersPhase.ready);
+    }
+  }
+
+  Future<void> _watchCarousel(WebViewController controller, int load) async {
+    try {
+      await controller.runJavaScript('''
+        (() => {
+          if (new URLSearchParams(location.search).get('$_loadParameter') !== '$load') return;
+          if (window.__loymaxCarouselObserver) return;
+          const root = document.documentElement;
+          let lastPhase;
+          const report = () => {
+            const declared = root.getAttribute('data-loymax-offers-state');
+            let phase;
+            if (['ready', 'empty', 'error'].includes(declared)) {
+              phase = declared;
+            } else if (document.querySelector('.state-error:not([hidden])')) {
+              phase = 'error';
+            } else if (document.querySelector('.state-empty:not([hidden])')) {
+              phase = 'empty';
+            } else if (document.querySelector('.coupon-grid .card[data-id]:not(.card--skeleton)')) {
+              phase = 'ready';
+            }
+            if (phase === lastPhase) return;
+            lastPhase = phase;
+            if (phase) {
+              window.$_carouselStateChannel.postMessage(JSON.stringify({ load: $load, phase }));
+            }
+          };
+          // Stay subscribed while the document is alive. Its data-error
+          // button can retry the request without a WebView navigation.
+          const observer = new MutationObserver(report);
+          window.__loymaxCarouselObserver = observer;
+          observer.observe(root, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class', 'data-id', 'data-loymax-offers-state', 'hidden'],
+          });
+          report();
+        })();
+      ''');
+    } on PlatformException {
+      // A newer navigation can dispose the document during injection.
+      // If the current document cannot be inspected, its deadline handles it.
+    }
   }
 
   Future<void> _disableNativeScrollbars(WebViewController controller) async {
@@ -385,91 +563,41 @@ class _LoymaxOffersWebViewState extends State<LoymaxOffersWebView> {
             ? SizedBox(height: widget.readyHeight, child: webView)
             : webView;
 
-    switch (_phase) {
-      case LoymaxOffersPhase.ready:
-        return _wrapWithPullIndicator(sizedWebView);
-      case LoymaxOffersPhase.empty:
-        // No builder → behave like `ready`, leave the WebView's own empty UI
-        // visible. With a builder, render it on top of a hidden WebView so
-        // `reload()` does not have to rebuild the platform view.
-        if (widget.emptyBuilder == null) {
-          return _wrapWithPullIndicator(sizedWebView);
-        }
-        return Stack(
-          alignment: Alignment.topCenter,
-          children: <Widget>[
-            Visibility(
-              visible: false,
-              maintainState: true,
-              maintainAnimation: true,
-              child: sizedWebView,
+    final Widget? placeholder = switch (_phase) {
+      LoymaxOffersPhase.ready => null,
+      LoymaxOffersPhase.empty => widget.emptyBuilder?.call(context),
+      LoymaxOffersPhase.error =>
+        widget.errorBuilder?.call(context, _reload) ??
+            SizedBox(
+              height: widget.readyHeight,
+              child: _DefaultLoymaxError(
+                onRetry: _reload,
+                backgroundColor: widget.backgroundColor,
+              ),
             ),
-            widget.emptyBuilder!.call(context),
-          ],
-        );
-      case LoymaxOffersPhase.error:
-        // Keep the WebView in the tree (hidden) so that a retry via
-        // `loadRequest` always lands on a live platform view. Removing it
-        // disposes the underlying native WebView on Android and the next
-        // `loadRequest` is lost.
-        return Stack(
-          alignment: Alignment.topCenter,
-          children: <Widget>[
-            Visibility(
-              visible: false,
-              maintainState: true,
-              maintainAnimation: true,
-              child: sizedWebView,
+      LoymaxOffersPhase.loading =>
+        widget.loadingBuilder?.call(context) ??
+            SizedBox(
+              height: widget.readyHeight,
+              child: _DefaultLoymaxLoading(
+                backgroundColor: widget.backgroundColor,
+              ),
             ),
-            widget.errorBuilder?.call(context, _reload) ??
-                SizedBox(
-                  height: widget.readyHeight,
-                  child: _DefaultLoymaxError(
-                    onRetry: _reload,
-                    backgroundColor: widget.backgroundColor,
-                  ),
-                ),
-          ],
-        );
-      case LoymaxOffersPhase.loading:
-        // Keep the WebView in the tree (hidden, taking no space) so that
-        // loading continues behind the placeholder.
-        return Stack(
-          alignment: Alignment.topCenter,
-          children: <Widget>[
-            Visibility(
-              visible: false,
-              maintainState: true,
-              maintainAnimation: true,
-              child: sizedWebView,
-            ),
-            widget.loadingBuilder?.call(context) ??
-                SizedBox(
-                  height: widget.readyHeight,
-                  child: _DefaultLoymaxLoading(
-                    backgroundColor: widget.backgroundColor,
-                  ),
-                ),
-          ],
-        );
-    }
-  }
-
-  /// Overlays a Material "pull to refresh" indicator on top of the WebView
-  /// when pull-to-refresh is enabled. The indicator is only visible while
-  /// `_pullProgress > 0` (the user is dragging the page down) — on trigger
-  /// it resets and is replaced by the regular loading placeholder via a
-  /// phase change.
-  Widget _wrapWithPullIndicator(Widget webView) {
-    if (!widget.pullToRefreshEnabled) {
-      return webView;
-    }
+    };
 
     return Stack(
       alignment: Alignment.topCenter,
       children: <Widget>[
-        webView,
-        if (_pullProgress > 0)
+        Visibility(
+          visible: placeholder == null,
+          maintainState: true,
+          maintainAnimation: true,
+          child: sizedWebView,
+        ),
+        if (placeholder != null) placeholder,
+        if (placeholder == null &&
+            widget.pullToRefreshEnabled &&
+            _pullProgress > 0)
           (widget.pullToRefreshIndicatorBuilder ??
                   _defaultPullToRefreshIndicatorBuilder)
               .call(context, _pullProgress),

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Added `LoymaxOffersCarousel.keepEmptyOnRefresh`. Pair it with `emptyBuilder`
+  to keep the empty placeholder during refresh and reveal cards once rendered.
+  The first load still uses `loadingBuilder`. The page can display its own
+  data error and retry control.
+
 ## 1.1.1
 
 - Fixed: calling `reload()` while the WebView was still in the `loading`

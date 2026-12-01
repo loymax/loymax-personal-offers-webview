@@ -49,6 +49,7 @@ class LoymaxOffersCarousel extends StatelessWidget {
     this.controller,
     this.onPhaseChange,
     this.hideTitle = true,
+    this.keepEmptyOnRefresh = false,
   }) : assert(
          resizeAnimationDuration == null ||
              resizeAnimationDuration >= Duration.zero,
@@ -96,6 +97,14 @@ class LoymaxOffersCarousel extends StatelessWidget {
   /// usually framed by the host app's own section header.
   final bool hideTitle;
 
+  /// Keeps [emptyBuilder] in place while reloading a previously empty carousel.
+  ///
+  /// With the Loymax carousel markup, the previous empty state stays in
+  /// place until the current document renders cards, an empty state or its
+  /// own data error screen. First loads and refreshes of visible content
+  /// still use [loadingBuilder]. Defaults to `false`.
+  final bool keepEmptyOnRefresh;
+
   @override
   Widget build(BuildContext context) {
     final Widget webView = LoymaxOffersWebView(
@@ -116,6 +125,7 @@ class LoymaxOffersCarousel extends StatelessWidget {
       onPhaseChange: onPhaseChange,
       readyHeight: height,
       controller: controller,
+      keepEmptyOnRefresh: keepEmptyOnRefresh,
     );
 
     Widget result = webView;
