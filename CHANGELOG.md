@@ -1,11 +1,12 @@
 # Changelog
 
-## 1.2.0
+## 1.2.0-beta
 
 - Added `LoymaxOffersCarousel.keepEmptyOnRefresh`. Pair it with `emptyBuilder`
   to keep the empty placeholder during refresh and reveal cards once rendered.
   The first load still uses `loadingBuilder`. The page can display its own
   data error and retry control.
+- Preserve native WebKit error handling and layout under tight parent constraints.
 
 ## 1.1.1
 
