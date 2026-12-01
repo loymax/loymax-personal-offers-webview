@@ -145,6 +145,21 @@ to disable the wrapper.
 See [`example/lib/demo_gallery.dart`](example/lib/demo_gallery.dart) for a
 walkthrough of every builder combination.
 
+### Refreshing a collapsed carousel
+
+Set `keepEmptyOnRefresh: true` and `emptyBuilder: (_) => const SizedBox.shrink()`
+to keep a previously empty carousel collapsed while refreshing. Its phase
+stays `empty` until the current document renders cards, stays empty, or renders
+its own data-error screen. A network failure or a 20-second wait without a
+recognised state uses `errorBuilder` with a retry callback. The first load and
+refreshes after visible content still use `loadingBuilder`.
+
+With no `emptyBuilder`, the page displays its own empty screen. The opt-in
+uses standard Loymax carousel markup. Custom pages can set
+`data-loymax-offers-state` on the document root when they render `ready`
+(cards), `empty`, or `error`. A request parameter distinguishes successive
+loads of the same carousel URL.
+
 ## Events
 
 The WebView posts JSON messages through the `LoymaxBridge` JS channel.
@@ -155,7 +170,7 @@ The WebView posts JSON messages through the `LoymaxBridge` JS channel.
 | `LoymaxViewAllTap` | User tapped "view all" inside the carousel. |
 | `LoymaxCardTap` | User tapped a card (carousel or list). |
 | `LoymaxActivateTap` | User activated an offer. Contains `LoymaxOffer`. |
-| `LoymaxNoContent` | Page rendered with no offers available. Independently flips the widget into `LoymaxOffersPhase.empty`. |
+| `LoymaxNoContent` | Page rendered with no offers available. By default, also sets `LoymaxOffersPhase.empty`. With `keepEmptyOnRefresh`, the package confirms the state of the current document. |
 | `LoymaxOtherEvent` | Forward-compat wrapper for any event name the package does not recognise. Carries the raw `name` and the full decoded `payload`. |
 
 `event.source` tells you whether the event came from the `carousel` or the

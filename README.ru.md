@@ -146,6 +146,21 @@ const LoymaxOffersConfig kLoymaxConfig = LoymaxOffersConfig(
 Все варианты builder'ов вживую — в
 [`example/lib/demo_gallery.dart`](example/lib/demo_gallery.dart).
 
+### Обновление свёрнутой карусели
+
+Передайте `keepEmptyOnRefresh: true` и `emptyBuilder: (_) => const SizedBox.shrink()`.
+После пустого результата карусель останется свёрнутой во время обновления.
+Если текущая страница отрисует карточки или свой экран ошибки данных,
+карусель покажет WebView. Сетевая ошибка и ожидание дольше 20 секунд
+вызывают `errorBuilder` с возможностью повтора. Первая загрузка и обновление
+видимого контента используют `loadingBuilder`.
+
+Если `emptyBuilder` не задан, WebView показывает свой пустой экран.
+Опция использует стандартную разметку карусели Loymax. Своя страница может
+указать на корневом элементе `data-loymax-offers-state` после отрисовки
+карточек (`ready`), пустого экрана (`empty`) или ошибки (`error`). Параметр
+в URL позволяет различить загрузки одной и той же страницы.
+
 ## События
 
 WebView шлёт JSON-сообщения через JS-канал `LoymaxBridge`.
@@ -156,7 +171,7 @@ WebView шлёт JSON-сообщения через JS-канал `LoymaxBridge`
 | `LoymaxViewAllTap` | Тап по «смотреть все» в карусели. |
 | `LoymaxCardTap` | Тап по карточке (карусель или список). |
 | `LoymaxActivateTap` | Активация предложения. Содержит `LoymaxOffer`. |
-| `LoymaxNoContent` | Страница загрузилась, но предложений нет. Параллельно переводит виджет в `LoymaxOffersPhase.empty`. |
+| `LoymaxNoContent` | Страница загрузилась, но предложений нет. По умолчанию переводит виджет в `LoymaxOffersPhase.empty`. С `keepEmptyOnRefresh` пакет подтверждает состояние по текущему документу. |
 | `LoymaxOtherEvent` | Forward-compat обёртка для неизвестных пакету событий. Содержит сырое `name` и полный декодированный `payload`. |
 
 `event.source` различает источник: `carousel` или `list`.
